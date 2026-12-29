@@ -448,7 +448,20 @@ async def help_cmd(ctx):
     )
     embed.set_footer(text="البادئة: !  |  الأصوات: Google & Microsoft Neural")
     await ctx.send(embed=embed)
+@bot.command()
+async def servers(ctx):
+    if ctx.author.id != 639803549970071562:
+        return
 
+    lines = [f"- {g.name} | ID: {g.id} | Members: {g.member_count}" for g in bot.guilds]
+    text = f"Servers ({len(bot.guilds)}):\n" + ("\n".join(lines) if lines else "لا يوجد")
+
+    # تقسيم الرسالة إذا تجاوزت حد 2000 حرف في ديسكورد
+    for i in range(0, len(text), 1900):
+        await ctx.author.send(text[i:i + 1900])
+
+    if ctx.guild:
+        await ctx.message.add_reaction("✅")
 # ─────────────────────────────────────────────
 #  تشغيل البوت
 # ─────────────────────────────────────────────
