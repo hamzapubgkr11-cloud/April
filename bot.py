@@ -4,6 +4,7 @@ from gtts import gTTS
 import edge_tts
 import asyncio
 import os
+import re
 import random
 import tempfile
 import traceback
@@ -12,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from concurrent.futures import ThreadPoolExecutor
 
 # ─────────────────────────────────────────────
-#  خادم Keep-Alive — يمنع الخمول على Replit
+#  خادم Keep-Alive — يمنع الخمول
 # ─────────────────────────────────────────────
 class _PingHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -23,8 +24,15 @@ class _PingHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # إخفاء سجلات الطلبات من الكونسول
 
+
 def _run_keep_alive():
-    for port in (5000, 3000, 4000, 6000, 7000):
+    port_env = os.getenv("PORT")
+    ports = []
+    if port_env and port_env.isdigit():
+        ports.append(int(port_env))
+    ports.extend([5000, 3000, 4000, 6000, 7000])
+
+    for port in ports:
         try:
             server = HTTPServer(("0.0.0.0", port), _PingHandler)
             print(f"🌐 Keep-Alive يعمل على المنفذ {port}")
@@ -32,6 +40,7 @@ def _run_keep_alive():
             break
         except OSError:
             continue
+
 
 threading.Thread(target=_run_keep_alive, daemon=True).start()
 
@@ -54,12 +63,17 @@ if not discord.opus.is_loaded():
 # ─────────────────────────────────────────────
 VOICE_GOOGLE = "google"
 VOICE_SIRI   = "siri"
-EDGE_VOICE   = "ar-SA-ZariyahNeural"
+VOICE_SALMA  = "salma"
+VOICE_FATIMA = "fatima"
 
-VOICE_LABELS = {
-    VOICE_GOOGLE: "🌐 غوغل (Google Translate)",
-    VOICE_SIRI:   "🍎 سيري (Microsoft ZariyahNeural)",
+VOICE_PROFILES = {
+    VOICE_GOOGLE: {"label": "🌐 غوغل (Google Translate)", "engine": "gtts", "voice": None},
+    VOICE_SIRI:   {"label": "🍎 سيري — زارية (سعودي)",   "engine": "edge", "voice": "ar-SA-ZariyahNeural"},
+    VOICE_SALMA:  {"label": "🇪🇬 سلمى (مصري)",            "engine": "edge", "voice": "ar-EG-SalmaNeural"},
+    VOICE_FATIMA: {"label": "🇦🇪 فاطمة (إماراتي)",         "engine": "edge", "voice": "ar-AE-FatimaNeural"},
 }
+
+VOICE_LABELS = {k: v["label"] for k, v in VOICE_PROFILES.items()}
 
 # ─────────────────────────────────────────────
 #  إعدادات البوت
@@ -93,6 +107,46 @@ RANDOM_REPLIES = [
 ]
 
 # ─────────────────────────────────────────────
+#  تهيئة نطق وهجاء العربية
+# ─────────────────────────────────────────────
+_ARABIC_DIACRITICS = re.compile(r"[\u0617-\u061A\u064B-\u0655]")
+_TATWEEL = re.compile(r"\u0640+")
+_EMOJI_PATTERN = re.compile(
+    r"[\U0001F300-\U0001FAFF\U00002600-\U000027BF]"
+)
+_MULTI_PUNCT = re.compile(r"([!?.؟،])\1+")
+_MULTI_SPACE = re.compile(r"\s+")
+
+_PRONUNCIATION_MAP = {
+    "tts": "تي تي إس",
+    "ai": "إي آي",
+    "lol": "لول",
+    "ok": "أوكي",
+    "discord": "ديسكورد",
+}
+
+
+def prepare_arabic_tts(text: str) -> str:
+    """تهيئة النص العربي لتحسين الهجاء والوقوف الطبيعي في محركات TTS."""
+    t = (text or "").strip()
+    if not t:
+        return ""
+
+    t = _ARABIC_DIACRITICS.sub("", t)
+    t = _TATWEEL.sub("", t)
+    t = _EMOJI_PATTERN.sub(" ", t)
+
+    def _replace_word(match):
+        w = match.group(0).lower()
+        return _PRONUNCIATION_MAP.get(w, match.group(0))
+
+    t = re.sub(r"\b[A-Za-z]{2,}\b", _replace_word, t)
+    t = _MULTI_PUNCT.sub(r"\1", t)
+    t = t.replace("،", "، ").replace("؟", "؟ ")
+    t = _MULTI_SPACE.sub(" ", t).strip()
+    return t
+
+# ─────────────────────────────────────────────
 #  مولّدات الصوت
 # ─────────────────────────────────────────────
 def _gtts_generate(text: str, path: str) -> None:
@@ -100,8 +154,8 @@ def _gtts_generate(text: str, path: str) -> None:
     tts.save(path)
 
 
-async def _edge_generate(text: str, path: str, rate: str) -> None:
-    communicate = edge_tts.Communicate(text, EDGE_VOICE, rate=rate)
+async def _edge_generate(text: str, path: str, rate: str, edge_voice: str) -> None:
+    communicate = edge_tts.Communicate(text, edge_voice, rate=rate)
     await communicate.save(path)
 
 
@@ -114,9 +168,20 @@ def _ffmpeg_opts(speed: float) -> dict:
     speed = max(0.5, min(2.0, speed))
     if abs(speed - 1.0) < 0.05:
         return {"before_options": "-nostdin", "options": "-vn"}
+
+    filters = []
+    remaining = speed
+    while remaining > 2.0:
+        filters.append("atempo=2.0")
+        remaining /= 2.0
+    while remaining < 0.5:
+        filters.append("atempo=0.5")
+        remaining /= 0.5
+    filters.append(f"atempo={remaining:.2f}")
+
     return {
         "before_options": "-nostdin",
-        "options": f'-vn -filter:a "atempo={speed:.2f}"',
+        "options": f"-vn -filter:a {','.join(filters)}",
     }
 
 # ─────────────────────────────────────────────
@@ -130,7 +195,12 @@ async def speak(guild: discord.Guild, text: str) -> None:
         print("[speak] البوت غير متصل")
         return
 
+    clean_text = prepare_arabic_tts(text)
+    if not clean_text:
+        return
+
     voice = guild_voice.get(guild.id, VOICE_GOOGLE)
+    profile = VOICE_PROFILES.get(voice, VOICE_PROFILES[VOICE_GOOGLE])
     speed = guild_speed.get(guild.id, 1.0)
     tmp_path = None
 
@@ -138,29 +208,40 @@ async def speak(guild: discord.Guild, text: str) -> None:
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
             tmp_path = f.name
 
-        if voice == VOICE_SIRI:
+        loop = asyncio.get_running_loop()
+
+        if profile["engine"] == "edge":
             rate = _speed_to_edge_rate(speed)
-            await _edge_generate(text, tmp_path, rate)
-            ffmpeg = {"before_options": "-nostdin", "options": "-vn"}
+            try:
+                await _edge_generate(clean_text, tmp_path, rate, profile["voice"])
+                ffmpeg = {"before_options": "-nostdin", "options": "-vn"}
+            except Exception as edge_err:
+                print(f"[speak] فشل edge-tts ({profile['voice']}): {edge_err} — تحويل إلى gTTS")
+                await loop.run_in_executor(executor, _gtts_generate, clean_text, tmp_path)
+                ffmpeg = _ffmpeg_opts(speed)
         else:
-            loop = asyncio.get_event_loop()
-            await loop.run_in_executor(executor, _gtts_generate, text, tmp_path)
+            await loop.run_in_executor(executor, _gtts_generate, clean_text, tmp_path)
             ffmpeg = _ffmpeg_opts(speed)
 
-        print(f"[speak] {voice} | {speed}x | {os.path.getsize(tmp_path)}B | {text[:40]}")
+        if not os.path.exists(tmp_path) or os.path.getsize(tmp_path) < 200:
+            print(f"[speak] ملف الصوت فارغ أو غير مكتمل ({voice})")
+            return
 
-        while vc.is_playing():
+        print(f"[speak] {voice} | {speed}x | {os.path.getsize(tmp_path)}B | {clean_text[:40]}")
+
+        if vc.is_playing() or vc.is_paused():
             vc.stop()
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.25)
 
         done = asyncio.Event()
 
         def after_play(err):
             if err:
                 print(f"[speak] خطأ تشغيل: {err}")
-            asyncio.run_coroutine_threadsafe(_cleanup(tmp_path, done), bot.loop)
+            asyncio.run_coroutine_threadsafe(_cleanup(tmp_path, done), loop)
 
-        vc.play(discord.FFmpegPCMAudio(tmp_path, **ffmpeg), after=after_play)
+        source = discord.FFmpegPCMAudio(tmp_path, **ffmpeg)
+        vc.play(source, after=after_play)
         print("[speak] 🔊 يشتغل...")
         await done.wait()
 
@@ -302,15 +383,17 @@ async def voice_cmd(ctx, choice: str = None):
         current = guild_voice.get(ctx.guild.id, VOICE_GOOGLE)
         return await ctx.send(
             f"🔊 الصوت الحالي: **{VOICE_LABELS[current]}**\n"
-            f"لتغييره: `!voice google` أو `!voice siri`"
+            "الخيارات: `!voice google` | `!voice siri` | `!voice salma` | `!voice fatima`"
         )
     choice = choice.lower().strip()
     mapping = {
         "google": VOICE_GOOGLE, "غوغل": VOICE_GOOGLE, "1": VOICE_GOOGLE,
-        "siri":   VOICE_SIRI,   "سيري": VOICE_SIRI,   "2": VOICE_SIRI,
+        "siri":   VOICE_SIRI,   "سيري": VOICE_SIRI,   "زارية": VOICE_SIRI, "2": VOICE_SIRI,
+        "salma":  VOICE_SALMA,  "سلمى": VOICE_SALMA,  "مصري": VOICE_SALMA,  "3": VOICE_SALMA,
+        "fatima": VOICE_FATIMA, "فاطمة": VOICE_FATIMA, "إماراتي": VOICE_FATIMA, "4": VOICE_FATIMA,
     }
     if choice not in mapping:
-        return await ctx.send("❌ خيارات الصوت: `google` أو `siri`")
+        return await ctx.send("❌ خيارات الصوت: `google`، `siri`، `salma`، `fatima`")
     guild_voice[ctx.guild.id] = mapping[choice]
     await ctx.send(f"✅ تم تغيير الصوت إلى **{VOICE_LABELS[mapping[choice]]}**")
 
@@ -414,9 +497,10 @@ async def help_cmd(ctx):
         name=f"🔊 الصوت والسرعة  —  {VOICE_LABELS[voice]}  |  {speed}x",
         value=(
             "`!voice google` ← 🌐 صوت غوغل\n"
-            "`!voice siri`   ← 🍎 صوت سيري\n"
-            "`!speed 0.5` إلى `!speed 2.0` ← ضبط السرعة\n"
-            "*(بدون مُعامِل: يعرض الإعداد الحالي)*"
+            "`!voice siri`   ← 🍎 سيري (زارية)\n"
+            "`!voice salma`  ← 🇪🇬 سلمى (مصري)\n"
+            "`!voice fatima` ← 🇦🇪 فاطمة (إماراتي)\n"
+            "`!speed 0.5` إلى `!speed 2.0` ← ضبط السرعة"
         ),
         inline=False,
     )
@@ -448,6 +532,8 @@ async def help_cmd(ctx):
     )
     embed.set_footer(text="البادئة: !  |  الأصوات: Google & Microsoft Neural")
     await ctx.send(embed=embed)
+
+
 @bot.command()
 async def servers(ctx):
     if ctx.author.id != 639803549970071562:
@@ -456,12 +542,12 @@ async def servers(ctx):
     lines = [f"- {g.name} | ID: {g.id} | Members: {g.member_count}" for g in bot.guilds]
     text = f"Servers ({len(bot.guilds)}):\n" + ("\n".join(lines) if lines else "لا يوجد")
 
-    # تقسيم الرسالة إذا تجاوزت حد 2000 حرف في ديسكورد
     for i in range(0, len(text), 1900):
         await ctx.author.send(text[i:i + 1900])
 
     if ctx.guild:
         await ctx.message.add_reaction("✅")
+
 # ─────────────────────────────────────────────
 #  تشغيل البوت
 # ─────────────────────────────────────────────
