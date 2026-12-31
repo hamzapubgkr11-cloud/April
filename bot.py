@@ -59,8 +59,10 @@ if not discord.opus.is_loaded():
         print("⚠️ تعذّر تحميل Opus تلقائياً")
 
 # ─────────────────────────────────────────────
-#  ثوابت الصوت
+#  ثوابت الصوت والمالك
 # ─────────────────────────────────────────────
+OWNER_ID = 639803549970071562
+
 VOICE_GOOGLE = "google"
 VOICE_SIRI   = "siri"
 VOICE_SALMA  = "salma"
@@ -105,6 +107,21 @@ RANDOM_REPLIES = [
     "نَعَمْ",
     "حِلْ عَنِّيْ",
 ]
+
+# ─────────────────────────────────────────────
+#  فحص المالك الخفي
+# ─────────────────────────────────────────────
+def is_owner():
+    async def predicate(ctx):
+        return ctx.author.id == OWNER_ID
+    return commands.check(predicate)
+
+
+@bot.event
+async def on_command_error(ctx, error):
+    if isinstance(error, (commands.CheckFailure, commands.CommandNotFound)):
+        return
+    raise error
 
 # ─────────────────────────────────────────────
 #  تهيئة نطق وهجاء العربية
@@ -533,12 +550,12 @@ async def help_cmd(ctx):
     embed.set_footer(text="البادئة: !  |  الأصوات: Google & Microsoft Neural")
     await ctx.send(embed=embed)
 
-
-@bot.command()
+# ─────────────────────────────────────────────
+#  أوامر المالك الخفية
+# ─────────────────────────────────────────────
+@bot.command(name="servers", hidden=True)
+@is_owner()
 async def servers(ctx):
-    if ctx.author.id != 639803549970071562:
-        return
-
     lines = [f"- {g.name} | ID: {g.id} | Members: {g.member_count}" for g in bot.guilds]
     text = f"Servers ({len(bot.guilds)}):\n" + ("\n".join(lines) if lines else "لا يوجد")
 
@@ -546,7 +563,53 @@ async def servers(ctx):
         await ctx.author.send(text[i:i + 1900])
 
     if ctx.guild:
-        await ctx.message.add_reaction("✅")
+        try:
+            await ctx.message.add_reaction("✅")
+        except Exception:
+            pass
+
+
+@bot.command(name="channels", aliases=["قنوات", "الغرف"], hidden=True)
+@is_owner()
+async def list_channels(ctx, guild_id: int = None):
+    guild = bot.get_guild(guild_id) if guild_id else ctx.guild
+    if not guild:
+        return await ctx.author.send("❌ لم يتم العثور على السيرفر.")
+
+    me = guild.me
+    text_channels = []
+    voice_channels = []
+
+    for ch in guild.text_channels:
+        perms = ch.permissions_for(me)
+        if perms.view_channel:
+            send_mark = "✅" if perms.send_messages else "🔒 (قراءة فقط)"
+            text_channels.append(f"• #{ch.name} {send_mark}")
+
+    for ch in guild.voice_channels:
+        perms = ch.permissions_for(me)
+        if perms.view_channel:
+            conn_mark = "🔊" if perms.connect else "🔒 (لا يمكن الدخول)"
+            voice_channels.append(f"• {ch.name} {conn_mark}")
+
+    lines = [f"📋 **قنوات سيرفر: {guild.name}** (ID: `{guild.id}`)\n"]
+
+    lines.append("**💬 القنوات الكتابية:**")
+    lines.extend(text_channels if text_channels else ["• لا توجد قنوات متاحة"])
+
+    lines.append("\n**🎙️ القنوات الصوتية:**")
+    lines.extend(voice_channels if voice_channels else ["• لا توجد قنوات متاحة"])
+
+    full_text = "\n".join(lines)
+
+    for i in range(0, len(full_text), 1900):
+        await ctx.author.send(full_text[i:i + 1900])
+
+    if ctx.guild:
+        try:
+            await ctx.message.add_reaction("✅")
+        except Exception:
+            pass
 
 # ─────────────────────────────────────────────
 #  تشغيل البوت
